@@ -1,0 +1,83 @@
+name: CI Pipeline
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  REGISTRY: k8projectacr2xtihl.azurecr.io
+  IMAGE_NAME: web 
+
+jobs:
+  test-and-quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: 1. Code Linting
+        run: npm run lint --if-present
+
+      - name: 2. Unit & Integration Tests
+        run: npm test --if-present
+
+      - name: 3. NPM Dependency Security Audit
+        run: npm audit --audit-level=high
+
+      - name: 4. Docker Build Verification
+        run: docker build -t ${{ env.IMAGE_NAME }}:test .
+
+  build-push-gitops:
+    needs: test-and-quality
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to ACR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      - name: Build Production Image
+        run: docker build -t ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }} .
+
+      - name: 5. Trivy Container Vulnerability Scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          severity: 'CRITICAL,HIGH'
+
+      - name: Push Image to ACR
+        run: docker push ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+
+      - name: Checkout Deploy Repo
+        uses: actions/checkout@v4
+        with:
+          repository: issallina/project-node-js-k8s-deploy
+          token: ${{ secrets.DEPLOY_REPO_PAT }}
+          path: deploy-repo
+
+      - name: Update Helm values.yaml Image Tag
+        run: |
+          cd deploy-repo
+          yq e '.image.tag = "${{ github.sha }}"' -i charts/${{ env.IMAGE_NAME }}/values.yaml
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@https://github.com"
+          git add charts/${{ env.IMAGE_NAME }}/values.yaml
+          git commit -m "ci(${{ env.IMAGE_NAME }}): bump image tag to ${{ github.sha }}"
+          git push
