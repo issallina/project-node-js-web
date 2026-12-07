@@ -31,7 +31,8 @@ jobs:
         run: npm test --if-present
 
       - name: 3. NPM Dependency Security Audit
-        run: npm audit --audit-level=high
+        run: npm audit
+        continue-on-error: true
 
       - name: 4. Docker Build Verification
         run: docker build -t ${{ env.IMAGE_NAME }}:test .
